@@ -166,15 +166,34 @@ git() {
             pr_msg='✅ Pull request already exists for this branch.'
           fi
         else
-          if gh pr create --fill --web; then
+          local base_ref base_branch
+          base_ref=$(command git symbolic-ref --quiet "refs/remotes/${remote_name}/HEAD" 2>/dev/null)
+          if [[ -n "$base_ref" ]]; then
+            base_branch=${base_ref##*/}
+          else
+            base_branch=$(command git remote show "$remote_name" 2>/dev/null | sed -n 's/.*HEAD branch: //p' | head -n1)
+          fi
+          if [[ -z "$base_branch" ]]; then
+            if command git show-ref --quiet "refs/heads/main"; then
+              base_branch="main"
+            else
+              base_branch="master"
+            fi
+          fi
+
+          if gh pr create --fill --head "$branch" --base "$base_branch" >/dev/null 2>&1; then
             pr_view_url=$(gh pr view --json url --jq '.url' 2>/dev/null)
             if [[ -n "$pr_view_url" ]]; then
-              pr_msg=$(printf '✅ Pull request created via GitHub CLI: %s' "$pr_view_url")
+              pr_msg=$(printf '✅ Pull request created: %s' "$pr_view_url")
             else
-              pr_msg='✅ Pull request created via GitHub CLI. Run `gh pr view --web` to open it.'
+              pr_msg=$(printf '✅ Pull request created targeting %s. Run `gh pr view --web` to open it.' "$base_branch")
             fi
           else
-            pr_msg=$(printf '❌ GitHub CLI could not create the pull request automatically. Finish it here: %s' "$pr_url")
+            if [[ -n "$pr_url" ]]; then
+              pr_msg=$(printf '❌ GitHub CLI could not create the pull request automatically. Finish it here: %s' "$pr_url")
+            else
+              pr_msg='❌ GitHub CLI could not create the pull request automatically. Run `gh pr create` manually.'
+            fi
           fi
         fi
       else

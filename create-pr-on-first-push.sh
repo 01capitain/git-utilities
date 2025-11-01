@@ -14,7 +14,7 @@ _open_url() {
 # Git wrapper: opens PR only on first push
 git() {
   if [[ "$1" == "push" ]]; then
-    local branch upstream_ref needs_upstream=0 detection_msg="" upstream_msg="" push_msg="" pr_msg=""
+    local branch upstream_ref needs_upstream=0 detection_msg="" pr_msg=""
     local remote="" remote_branch="" used_remote="" used_branch=""
     local exit_code output
     local -a args push_args positionals
@@ -31,7 +31,6 @@ git() {
       used_branch=$upstream_name
     else
       needs_upstream=1
-      detection_msg="❌ No upstream tracking branch for \"${branch}\"."
     fi
 
     for arg in "${args[@]}"; do
@@ -77,11 +76,8 @@ git() {
 
       used_remote="$remote"
       used_branch="$remote_branch"
-      upstream_msg="✅ Configured upstream: ${used_remote}/${used_branch}"
-
-      if [[ -n "$detection_msg" ]]; then
-        printf '%s\n' "$detection_msg"
-      fi
+      detection_msg=$(printf 'ℹ️ No upstream tracking branch for "%s"; setting upstream to %s/%s.' "$branch" "$used_remote" "$used_branch")
+      printf '%s\n' "$detection_msg"
 
       push_args=()
       inserted_flag=0
@@ -125,30 +121,15 @@ git() {
 
     output=$(command git push "${push_args[@]}" 2>&1)
     exit_code=$?
-    printf '%s\n' "$output"
 
     if [[ $exit_code -ne 0 ]]; then
+      printf '%s\n' "$output"
       if [[ $needs_upstream -eq 1 ]]; then
-        upstream_msg="❌ Failed to configure upstream: ${used_remote}/${used_branch}"
-        if [[ -z "$detection_msg" ]]; then
-          printf '❌ Upstream configuration failed.\n'
-        fi
-      fi
-      if [[ -n "$upstream_msg" ]]; then
-        printf '%s\n' "$upstream_msg"
+        printf '❌ Failed to configure upstream: %s/%s\n' "$used_remote" "$used_branch"
       fi
       printf '❌ git push failed. See details above.\n'
       return $exit_code
     fi
-
-    if [[ -n "$upstream_msg" ]]; then
-      printf '%s\n' "$upstream_msg"
-    else
-      printf '✅ Upstream confirmed: %s/%s\n' "$used_remote" "$used_branch"
-    fi
-
-    push_msg=$(printf '✅ Branch "%s" pushed to %s/%s' "$branch" "$used_remote" "$used_branch")
-    printf '%s\n' "$push_msg"
 
     if echo "$output" | grep -q '\[new branch\]'; then
       local pr_url slug remote_url remote_name pr_view_url tree_url
@@ -174,7 +155,7 @@ git() {
         tree_url="https://github.com/${slug}/tree/${branch}"
         printf '✅ Branch "%s" is now available at %s\n' "$branch" "$tree_url"
       else
-        printf '✅ Branch "%s" is now available on the remote.\n' "$branch"
+        printf '✅ Branch "%s" is now available on %s/%s\n' "$branch" "$used_remote" "$used_branch"
       fi
 
       if command -v gh >/dev/null 2>&1; then
@@ -208,6 +189,8 @@ git() {
       if [[ -n "$pr_msg" ]]; then
         printf '%s\n' "$pr_msg"
       fi
+    else
+      printf '✅ Changes pushed to %s/%s\n' "$used_remote" "$used_branch"
     fi
 
     return $exit_code

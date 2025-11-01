@@ -14,26 +14,48 @@ _open_url() {
 # Git wrapper: opens PR only on first push
 git() {
   if [[ "$1" == "push" ]]; then
-    local output exit_code branch remote args retry_args has_upstream_flag non_option_count
+    local branch upstream_ref needs_upstream=0 detection_msg="" upstream_msg="" push_msg="" pr_msg=""
+    local remote="" remote_branch="" used_remote="" used_branch=""
+    local exit_code output
+    local -a args push_args positionals
+    local has_upstream_flag=0 inserted_flag=0 positional_count=0
+
     args=("${@:2}")
+    branch=$(command git rev-parse --abbrev-ref HEAD)
 
-    output=$(command git push "${args[@]}" 2>&1)
-    exit_code=$?
-    printf '%s\n' "$output"
+    if upstream_ref=$(command git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null); then
+      local upstream_remote upstream_name
+      upstream_remote=${upstream_ref%%/*}
+      upstream_name=${upstream_ref#*/}
+      used_remote=$upstream_remote
+      used_branch=$upstream_name
+    else
+      needs_upstream=1
+      detection_msg="❌ No upstream tracking branch for \"${branch}\"."
+    fi
 
-    if [[ $exit_code -ne 0 ]] && echo "$output" | grep -q 'has no upstream branch'; then
-      branch=$(command git rev-parse --abbrev-ref HEAD)
-      remote=$(command git config --get "branch.${branch}.remote" 2>/dev/null)
-
-      if [[ -z "$remote" ]]; then
-        for arg in "${args[@]}"; do
-          if [[ "$arg" != -* ]]; then
-            remote="$arg"
-            break
-          fi
-        done
+    for arg in "${args[@]}"; do
+      if [[ "$arg" == "--set-upstream" || "$arg" == "-u" ]]; then
+        has_upstream_flag=1
+        break
       fi
+    done
 
+    positionals=()
+    for arg in "${args[@]}"; do
+      if [[ "$arg" != -* ]]; then
+        positionals+=("$arg")
+      fi
+    done
+    positional_count=${#positionals[@]}
+
+    remote=${positionals[0]}
+    remote_branch=${positionals[1]}
+
+    if [[ $needs_upstream -eq 1 ]]; then
+      if [[ -z "$remote" ]]; then
+        remote=$(command git config --get "branch.${branch}.remote" 2>/dev/null)
+      fi
       if [[ -z "$remote" ]]; then
         local remote_list
         remote_list=$(command git remote 2>/dev/null)
@@ -45,100 +67,146 @@ git() {
           fi
         fi
       fi
-
-      if [[ -z "$branch" || -z "$remote" ]]; then
-        printf '\nUnable to determine remote/branch for upstream configuration. Please provide them explicitly.\n'
-        return $exit_code
+      if [[ -z "$remote" ]]; then
+        remote="origin"
       fi
 
-      printf '\nNo upstream found for "%s". Setting upstream to %s/%s...\n' "$branch" "$remote" "$branch"
+      if [[ -z "$remote_branch" ]]; then
+        remote_branch="$branch"
+      fi
 
-      retry_args=("${args[@]}")
-      has_upstream_flag=0
-      for arg in "${retry_args[@]}"; do
-        if [[ "$arg" == "--set-upstream" || "$arg" == "-u" ]]; then
-          has_upstream_flag=1
-          break
-        fi
-      done
+      used_remote="$remote"
+      used_branch="$remote_branch"
+      upstream_msg="✅ Configured upstream: ${used_remote}/${used_branch}"
+
+      if [[ -n "$detection_msg" ]]; then
+        printf '%s\n' "$detection_msg"
+      fi
+
+      push_args=()
+      inserted_flag=0
       if [[ $has_upstream_flag -eq 0 ]]; then
-        retry_args=("--set-upstream" "${retry_args[@]}")
-      fi
-
-      non_option_count=0
-      for arg in "${retry_args[@]}"; do
-        if [[ "$arg" != -* ]]; then
-          ((non_option_count++))
+        for arg in "${args[@]}"; do
+          if [[ $inserted_flag -eq 0 && "$arg" != -* ]]; then
+            push_args+=("--set-upstream")
+            inserted_flag=1
+          fi
+          push_args+=("$arg")
+        done
+        if [[ $inserted_flag -eq 0 ]]; then
+          push_args+=("--set-upstream")
+          inserted_flag=1
         fi
-      done
-
-      if [[ $non_option_count -eq 0 ]]; then
-        retry_args+=("$remote")
-        non_option_count=1
-      fi
-      if [[ $non_option_count -eq 1 ]]; then
-        retry_args+=("$branch")
+      else
+        push_args=("${args[@]}")
       fi
 
-      output=$(command git push "${retry_args[@]}" 2>&1)
-      exit_code=$?
-      printf '%s\n' "$output"
+      if [[ $positional_count -eq 0 ]]; then
+        push_args+=("$remote" "$remote_branch")
+      elif [[ $positional_count -eq 1 ]]; then
+        push_args+=("$remote_branch")
+      fi
+    else
+      push_args=("${args[@]}")
+      if [[ -z "$used_remote" ]]; then
+        if [[ -n "${positionals[0]}" ]]; then
+          used_remote="${positionals[0]}"
+        else
+          used_remote=$(command git config --get "branch.${branch}.remote" 2>/dev/null)
+        fi
+      fi
+      if [[ -z "$used_remote" ]]; then
+        used_remote="origin"
+      fi
+      if [[ -z "$used_branch" ]]; then
+        used_branch="$branch"
+      fi
     fi
 
-    if [[ $exit_code -eq 0 ]] && echo "$output" | grep -q '\[new branch\]'; then
+    output=$(command git push "${push_args[@]}" 2>&1)
+    exit_code=$?
+    printf '%s\n' "$output"
+
+    if [[ $exit_code -ne 0 ]]; then
+      if [[ $needs_upstream -eq 1 ]]; then
+        upstream_msg="❌ Failed to configure upstream: ${used_remote}/${used_branch}"
+        if [[ -z "$detection_msg" ]]; then
+          printf '❌ Upstream configuration failed.\n'
+        fi
+      fi
+      if [[ -n "$upstream_msg" ]]; then
+        printf '%s\n' "$upstream_msg"
+      fi
+      printf '❌ git push failed. See details above.\n'
+      return $exit_code
+    fi
+
+    if [[ -n "$upstream_msg" ]]; then
+      printf '%s\n' "$upstream_msg"
+    else
+      printf '✅ Upstream confirmed: %s/%s\n' "$used_remote" "$used_branch"
+    fi
+
+    push_msg=$(printf '✅ Branch "%s" pushed to %s/%s' "$branch" "$used_remote" "$used_branch")
+    printf '%s\n' "$push_msg"
+
+    if echo "$output" | grep -q '\[new branch\]'; then
       local pr_url slug remote_url remote_name pr_view_url tree_url
-      branch=${branch:-$(command git rev-parse --abbrev-ref HEAD)}
 
       remote_name=$(command git config --get "branch.${branch}.remote" 2>/dev/null)
       if [[ -z "$remote_name" ]]; then
-        remote_name="origin"
+        remote_name="$used_remote"
       fi
 
       remote_url=$(command git remote get-url "$remote_name" 2>/dev/null)
-      slug=""
       if [[ -n "$remote_url" ]]; then
         slug=$(echo "$remote_url" | sed -E 's#(git@github\.com:|https?://github\.com/)##; s/\.git$//')
+      else
+        slug=""
       fi
 
       pr_url=$(echo "$output" | grep -oE 'https://github\.com/[^ ]+/pull/new/[^ ]+' | head -n1)
-
-      if [[ -z "$pr_url" && -n "$slug" && -n "$branch" ]]; then
+      if [[ -z "$pr_url" && -n "$slug" ]]; then
         pr_url="https://github.com/${slug}/pull/new/${branch}"
       fi
 
-      if [[ -n "$slug" && -n "$branch" ]]; then
+      if [[ -n "$slug" ]]; then
         tree_url="https://github.com/${slug}/tree/${branch}"
-        printf '\nBranch "%s" is now available at %s\n' "$branch" "$tree_url"
+        printf '✅ Branch "%s" is now available at %s\n' "$branch" "$tree_url"
       else
-        printf '\nBranch push completed for "%s".\n' "$branch"
+        printf '✅ Branch "%s" is now available on the remote.\n' "$branch"
       fi
 
       if command -v gh >/dev/null 2>&1; then
         if pr_view_url=$(gh pr view --json url --jq '.url' 2>/dev/null); then
           if [[ -n "$pr_view_url" ]]; then
-            printf 'Existing pull request: %s\n' "$pr_view_url"
+            pr_msg=$(printf '✅ Pull request already exists: %s' "$pr_view_url")
           else
-            printf 'Existing pull request detected for this branch.\n'
+            pr_msg='✅ Pull request already exists for this branch.'
           fi
         else
           if gh pr create --fill --web; then
             pr_view_url=$(gh pr view --json url --jq '.url' 2>/dev/null)
             if [[ -n "$pr_view_url" ]]; then
-              printf 'Pull request created: %s\n' "$pr_view_url"
+              pr_msg=$(printf '✅ Pull request created via GitHub CLI: %s' "$pr_view_url")
             else
-              printf 'Pull request created. Run `gh pr view --web` to open it.\n'
+              pr_msg='✅ Pull request created via GitHub CLI. Run `gh pr view --web` to open it.'
             fi
           else
-            printf 'Failed to create the pull request automatically. You can finish it here: %s\n' "$pr_url"
+            pr_msg=$(printf '❌ GitHub CLI could not create the pull request automatically. Finish it here: %s' "$pr_url")
           fi
         fi
       else
         if [[ -n "$pr_url" ]]; then
-          printf 'Open this URL to finish creating your pull request: %s\n' "$pr_url"
+          pr_msg=$(printf '❌ Pull request not created automatically. Complete it on GitHub: %s' "$pr_url")
           _open_url "$pr_url"
         else
-          printf 'Install GitHub CLI (gh) or create the pull request from GitHub.\n'
+          pr_msg='❌ Pull request not created automatically. Install GitHub CLI (gh) or create it manually.'
         fi
+      fi
+
+      if [[ -n "$pr_msg" ]]; then
+        printf '%s\n' "$pr_msg"
       fi
     fi
 
